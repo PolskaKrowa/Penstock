@@ -1,0 +1,22 @@
+// --lane-extract legality (audit §4.2, value edition): the loop range may
+// be EMPTY (n = 0), so the source never evaluates `1 / d` at all — an
+// unsound hoist would evaluate it once before the loop and divide by
+// zero.  The pass must veto (F0902) and leave the computation inside the
+// loop; the program prints 0 with no trap.  The candidate carries enough
+// nodes (4) that the cost gate alone would NOT veto it — only the
+// zero-trip legality rule rejects it.
+fn main() {
+    let n: usize = 0;
+    let d: i64 = 0;
+    let a: *f64 = malloc(f64, 8);
+    let mut s: f64 = 0.0;
+    for (i in 0..n) {
+        // non-total (runtime divisor), 4 nodes: cost gate passes, the
+        // zero-trip rule is the only thing standing between this loop
+        // and an abort
+        a[i] = (i as f64) + (((1 / d) * 2 + 1) as f64);
+        s = s + a[i];
+    }
+    free(a);
+    print_f64(s, 2); println();   // 0.00 — zero-trip, no evaluation, no trap
+}

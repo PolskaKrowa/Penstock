@@ -1,0 +1,27 @@
+// --lane-extract shared-candidate rule: the SAME invariant expression
+// (`k * 3.0 + 1.0 - 0.25`) appears in TWO sibling loops over different
+// ranges (so the fusion pass leaves them separate).  Both loops' every
+// lane recomputes it; the pass hoists it ONCE before the first loop
+// (F0901, kind=extract-shared) and every lane of both loops reuses the
+// one broadcast value — no redundant work in either.  Nothing between
+// the loops writes k, so the single value is exactly what each loop
+// would have computed.
+fn main() {
+    let n: usize = 100000;
+    let a: *f64 = malloc(f64, n);
+    let b: *f64 = malloc(f64, n);
+    let k: f64 = 1.5;
+    for (i in 0..n) {
+        a[i] = (i as f64) * (k * 3.0 + 1.0 - 0.25);
+    }
+    for (i in 1..n) {
+        b[i] = (i as f64) + (k * 3.0 + 1.0 - 0.25);
+    }
+    let mut s: f64 = 0.0;
+    for (i in 0..n) {
+        s = s + a[i] + b[i];
+    }
+    free(a);
+    free(b);
+    print_f64(s, 2); println();
+}

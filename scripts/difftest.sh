@@ -13,6 +13,8 @@
 #                     --distribute --unroll-and-jam     (all new transforms)
 #   memstage      -O2 --mem-stage --batch-ops --vector-plan \
 #                     --smt-interleave                   (mem & vec stage)
+#   laneextract   -O2 --lane-extract                     (cross-lane value
+#                     hoisting — uniform work computed once per loop)
 #
 # usage: scripts/difftest.sh [test files...]   (default: tests/pos_*.fsht)
 set -u
@@ -46,8 +48,9 @@ for src in "${files[@]}"; do
         --tile --distribute --unroll-and-jam)
   f=$(run_cfg memstage -O2 --mem-stage --batch-ops --vector-plan \
         --smt-interleave)
+  g=$(run_cfg laneext -O2 --lane-extract)
   if [ "$a" = "$b" ] && [ "$a" = "$c" ] && [ "$a" = "$d" ] && [ "$a" = "$e" ] \
-     && [ "$a" = "$f" ]; then
+     && [ "$a" = "$f" ] && [ "$a" = "$g" ]; then
     pass=$((pass+1))
   else
     fail=$((fail+1))
@@ -58,6 +61,7 @@ for src in "${files[@]}"; do
     echo "    -O3        : $(echo "$d" | head -2 | tr '\n' ' ')"
     echo "    -O2-phaseD : $(echo "$e" | head -2 | tr '\n' ' ')"
     echo "    -O2-memstage: $(echo "$f" | head -2 | tr '\n' ' ')"
+    echo "    -O2-laneext: $(echo "$g" | head -2 | tr '\n' ' ')"
   fi
 done
 echo "difftest: passed $pass, differed $fail, skipped $skip"

@@ -1,0 +1,26 @@
+// --lane-extract bench: uniform-work redundancy in a wide vector loop.
+// The invariant expressions `2.0 / (n as f64) + 1.0` and `w_scale(k)`
+// (@pure helper, effect-proven) are recomputed by EVERY LANE of EVERY
+// iteration in the source.  With --lane-extract both are hoisted into
+// pre-loop bindings computed once, scalar, and every lane reuses the
+// broadcast value; with --no-loop-opts they stay in the loop body and
+// the IR-level GVN/LICM has to re-derive the same proof from attributes.
+@pure fn w_scale(x: f64) -> f64 { return x * 0.5 + 0.25; }
+
+fn main() {
+    let n: i64 = 4194304;
+    let a: *f64 = malloc(f64, n);
+    let b: *f64 = malloc(f64, n);
+    for (i in 0..n) {
+        a[i] = (i as f64) * 0.125;
+    }
+    let k: f64 = 3.0625;      // loop-invariant operands
+    let mut s: f64 = 0.0;
+    for (i in 0..n) {
+        b[i] = a[i] * (2.0 / (n as f64) + 1.0) + w_scale(k);
+        s = s + b[i];
+    }
+    free(a);
+    free(b);
+    print_f64(s, 2); println();
+}

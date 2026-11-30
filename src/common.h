@@ -1013,6 +1013,9 @@ struct Options {
   // improvement on more than one workload"); every one also has a
   // --no-* escape hatch for differential testing (§10.2).
   bool licmOn = false;            // --licm: FreshetLICM (§6.4)
+  bool laneExtractOn = false;     // --lane-extract: cross-lane uniform-work
+                                   // extraction (the value-level general-
+                                   // isation of the unswitch/merge family)
   bool partialUnrollOn = false;   // --partial-unroll (§6.5)
   bool peelOn = false;            // --peel: loop peeling (§6.5)
   bool interchangeOn = false;     // --interchange (§6.6)
@@ -1247,8 +1250,14 @@ bool runPrecomputeRewriter(const std::string& clang, const std::string& llvmRoot
 //                      call-slice FFT batch shape) + constant-trip full unroll
 //   lane_analysis.cpp— cross-lane vectoriser analysis: uniform-branch
 //                      unswitching + same-condition predicate reuse
+//   lane_extract.cpp — cross-lane uniform-work extraction: loop-invariant
+//                      subexpressions (values, not just predicates) hoisted
+//                      into one pre-loop binding computed once and reused
+//                      by every lane; identical candidates in sibling loops
+//                      share one binding (--lane-extract, opt-in)
 int runFuseUnrollPasses(Program* p);
 int runLaneAnalysisPass(Program* p);
+int runLaneExtractPass(Program* p);
 
 // mem & vectorisation stage (mem_stage.cpp / vector_plan.cpp), post-sema
 // pre-irgen like the R4 passes, all opt-in:

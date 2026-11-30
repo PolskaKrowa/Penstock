@@ -140,3 +140,22 @@ if [ -x "$TMP/bl" ] && [ -x "$TMP/bl0" ]; then
 else
   echo "skipped (build failed)"
 fi
+
+echo
+echo "== R4 bench: cross-lane uniform-work extraction (--lane-extract, best of 3) =="
+$PEN --lane-extract tests/bench_extract.fsht -o "$TMP/be" 2>/dev/null
+$PEN --no-loop-opts tests/bench_extract.fsht -o "$TMP/be0" 2>/dev/null
+if [ -x "$TMP/be" ] && [ -x "$TMP/be0" ]; then
+  e1=$("$TMP/be" 2>/dev/null); e0=$("$TMP/be0" 2>/dev/null)
+  if [ "$e1" = "$e0" ]; then echo "checksums agree ($e1)"
+  else echo "CHECKSUM MISMATCH: opt='$e1' baseline='$e0'"; fi
+  best_e=999999; best_e0=999999
+  for i in 1 2 3; do
+    t=$(ms "$TMP/be");  [ "${t:-999999}" -lt "$best_e" ]  && best_e=$t
+    t=$(ms "$TMP/be0"); [ "${t:-999999}" -lt "$best_e0" ] && best_e0=$t
+  done
+  echo "extract on  best  : ${best_e} ms"
+  echo "extract off best  : ${best_e0} ms   (speedup $(python3 -c "print(f'{$best_e0/$best_e:.2f}x')"))"
+else
+  echo "skipped (build failed)"
+fi

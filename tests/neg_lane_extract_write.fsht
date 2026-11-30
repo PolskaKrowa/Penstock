@@ -1,0 +1,17 @@
+// --lane-extract invariance (L2): the candidate `k * 3.0 + 1.0 - 0.5`
+// reads `k`, and the loop body WRITES `k` every iteration — the value
+// the source computes per iteration is the UPDATED k, so hoisting it
+// (which would freeze the value from before the loop) is illegal.  The
+// candidate is 3 nodes (cost gate passes), so ONLY the invariance rule
+// rejects it.  Output: i=0 uses k=5, i=1 uses k=10, ..., i=9 uses k=50.
+//   s = Σ (15(i+1)+0.5)·i = 15·(285+45) + 0.5·45 = 4972.50
+fn main() {
+    let n: usize = 10;
+    let mut k: f64 = 5.0;
+    let mut s: f64 = 0.0;
+    for (i in 0..n) {
+        s = s + (k * 3.0 + 1.0 - 0.5) * (i as f64);   // k read, then written
+        k = k + 5.0;
+    }
+    print_f64(s, 2); println();   // 4972.50
+}

@@ -76,6 +76,11 @@ static const char* USAGE =
     "\n"
     "  Optimisation-audit pass flags (opt-in; --no-* = differential hatch):\n"
     "  --licm             hoist invariant pure lets out of range loops\n"
+    "  --lane-extract     cross-lane uniform-work extraction: hoist invariant\n"
+    "                    subexpressions (values, not just branch predicates)\n"
+    "                    out of vector loops into one binding computed once\n"
+    "                    and reused by every lane; identical candidates in\n"
+    "                    sibling loops share one binding (F0901/F0902)\n"
     "  --partial-unroll   constant-trip unroll by 2/4/8 + exact remainder\n"
     "  --peel             peel first iteration, resolve its guard statically\n"
     "  --interchange      swap perfect rectangular nests (stride-driven)\n"
@@ -1336,6 +1341,8 @@ int main(int argc, char** argv) {
     // each with a --no-* escape hatch for differential testing §10.2)
     if (a == "--licm")               { g_opts.licmOn = true; continue; }
     if (a == "--no-licm")            { g_opts.licmOn = false; continue; }
+    if (a == "--lane-extract")       { g_opts.laneExtractOn = true; continue; }
+    if (a == "--no-lane-extract")    { g_opts.laneExtractOn = false; continue; }
     if (a == "--partial-unroll")     { g_opts.partialUnrollOn = true; continue; }
     if (a == "--no-partial-unroll")  { g_opts.partialUnrollOn = false; continue; }
     if (a == "--peel")               { g_opts.peelOn = true; continue; }
@@ -1937,7 +1944,12 @@ int main(int argc, char** argv) {
     // single-statement body shape it matches.
     int nSumRed = g_opts.sumRedOn ? runFpReductionPass(prog) : 0;
     nFuseUnroll = runFuseUnrollPasses(prog);
-    nLane = runLaneAnalysisPass(prog);
+    // cross-lane uniform-work extraction BEFORE the branch-level lane
+    // pass: fusion has produced its final bodies, and hoisted uniform
+    // values expose further unswitchable conditions and canon-identical
+    // (mergeable) predicates to lane_analysis below.
+    if (g_opts.laneExtractOn) nLane += runLaneExtractPass(prog);
+    nLane += runLaneAnalysisPass(prog);
     nXform = runLoopTransformPasses(prog);
     // ---- mem & vectorisation stage (4.6): post-Phase-D, pre-advisor.
     // mem-reuse first (its fused free/alloc introduces movs), then

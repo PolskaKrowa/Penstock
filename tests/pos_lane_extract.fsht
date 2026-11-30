@@ -1,0 +1,30 @@
+// --lane-extract: uniform-work extraction.  The loop-invariant
+// subexpressions `2.0 * (n as f64) + 1.0` and `k * 3 + m` are recomputed
+// by EVERY LANE OF EVERY ITERATION — W x N evaluations of bit-identical
+// values.  The pass hoists each into one pre-loop binding computed once,
+// scalar, and every lane reuses the broadcast value (F0901).  The @pure
+// helper keeps the shape one the source level can prove invariant even
+// though the IR level sees a call.
+@pure fn scale(x: f64) -> f64 { return x * 0.125; }
+
+fn main() {
+    let n: usize = 1000000;
+    let a: *f64 = malloc(f64, n);
+    let b: *f64 = malloc(f64, n);
+    for (i in 0..n) {
+        a[i] = (i as f64) * 0.5;
+    }
+    let k: f64 = 1.25;     // loop-invariant operands
+    let m: f64 = 0.75;
+    let mut s: f64 = 0.0;
+    for (i in 0..n) {
+        // 2.0 * (n as f64) + 1.0: invariant (n, i64-family operands),
+        //   recomputed per lane in the source
+        // scale(k) + m: @pure call over invariant operands
+        b[i] = a[i] * (2.0 * (n as f64) + 1.0) + (scale(k) + m);
+        s = s + b[i];
+    }
+    free(a);
+    free(b);
+    print_f64(s, 2); println();
+}

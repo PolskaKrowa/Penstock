@@ -1,0 +1,19 @@
+// --lane-extract evaluation-count rule (audit §4.2, short-circuit arm):
+// `flag && ...` evaluates its RIGHT operand only when flag is true.
+// The right operand divides by a runtime value, so the whole condition
+// is not provably total — hoisting it (the IF condition IS an
+// unconditional site with a constant non-empty trip) would evaluate
+// `1 / d` once before the loop and ABORT where the source, with
+// flag = false, never evaluates it at all.  The pass must veto: the
+// program prints 32 (2 per iteration for 16 iterations), no trap.
+fn main() {
+    let n: usize = 16;      // constant, provably non-empty trip
+    let flag: bool = false;
+    let d: i64 = 0;
+    let mut s: i64 = 0;
+    for (i in 0..n) {
+        if (flag && ((1 / d) * 2 > 0)) { s = s + 1; }
+        else { s = s + 2; }
+    }
+    print_i64(s); println();   // 32
+}

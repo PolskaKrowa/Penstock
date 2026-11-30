@@ -36,6 +36,9 @@ static void parseArgs(int argc, char** argv, std::string* input,
     // loop-pass flags
     if (a == "--no-loop-opts") { g_opts.noLoopOpts = true; continue; }
     if (a == "--licm") { g_opts.licmOn = true; continue; }
+    if (a == "--no-licm") { g_opts.licmOn = false; continue; }
+    if (a == "--lane-extract") { g_opts.laneExtractOn = true; continue; }
+    if (a == "--no-lane-extract") { g_opts.laneExtractOn = false; continue; }
     if (a == "--partial-unroll") { g_opts.partialUnrollOn = true; continue; }
     if (a == "--peel") { g_opts.peelOn = true; continue; }
     if (a == "--interchange") { g_opts.interchangeOn = true; continue; }
@@ -121,6 +124,7 @@ int main(int argc, char** argv) {
     runTypedConstFoldPass(prog);
     if (g_opts.sumRedOn) runFpReductionPass(prog);
     runFuseUnrollPasses(prog);
+    if (g_opts.laneExtractOn) runLaneExtractPass(prog);
     runLaneAnalysisPass(prog);
     runLoopTransformPasses(prog);
     runMemStagePasses(prog);

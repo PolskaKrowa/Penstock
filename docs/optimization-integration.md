@@ -505,3 +505,126 @@ memory are barriers).
   class (not just compiler-marked pairs) are future work.
 - The lane preference is a static census (ops vs memory-op counts);
   PGO-driven class refinement would improve the routing decisions.
+
+---
+
+# Cross-lane uniform-work extraction (30 Nov 2026)
+
+Requested expansion of the cross-lane family: the concept behind the
+pass — "look at vector lanes and hoist out what can be cached" — was
+previously applied only to DECISIONS (uniform branches unswitched,
+recomputed predicates merged).  This increment generalises it to VALUES
+and to the code *around* the loop, so vector lanes do no redundant work
+at all.
+
+## What landed (`src/lane_extract.cpp`, `--lane-extract` / `--no-lane-extract`)
+
+A loop-invariant subexpression is recomputed by every lane of every
+iteration — `W × N` evaluations of one bit-identical value.  The pass
+extracts the maximal such subtree into a fresh pre-loop binding
+(`__lh.*`, minted through the `bcFreshVar`/`srFreshVar` convention:
+`FnSema::allSyms` registration, unique against every binding and
+global, so IRgen's entry-block alloca walk allocates it) computed once,
+scalar, and substitutes an identifier at every occurrence.
+
+```
+for (i in 0..n) { b[i] = a[i] * (1.0 / (n as f64)); }
+  =>  let __lh.0: f64 = 1.0 / (n as f64);
+      for (i in 0..n) { b[i] = a[i] * __lh.0; }
+```
+
+- **L1 referential transparency** (audit §4.1, `exprReferentiallyTrans`-
+  `parent`): pure builtins under the current FP mode, `@pure`
+  will-return callees; strict-FP-aware.
+- **L2 invariance** (the unswitcher's condition analysis applied to
+  values, plus every *nested* loop's ivar): no ivar mention, nothing
+  the loop writes (scalar name or memory root) is read, unknown memory
+  effects veto memory reads / reads of escaped names.
+- **L3 evaluation count** (audit §4.2, value edition — the rule that
+  makes the pass sound for traps): the subtree must be evaluated
+  *unconditionally* every iteration (direct-child statements, `if`
+  conditions, nested-loop bounds — never an arm body or the right
+  operand of `&&`/`||`), and either the trip is provably ≥ 1 or the
+  subtree is total (non-trapping: `exprTotalAndPure`).  A non-total
+  subtree containing a short-circuit operator is never hoisted on the
+  strength of the trip count — its right operand is conditionally
+  evaluated (`flag && (1/d) > 0` with a constant non-empty trip would
+  otherwise gain a division the source never performs).
+- **L4 lane type**: scalar numbers/bools only — no aggregates (by-
+  address ABI, drop machinery) and no pairs.  `?` (TRYQ) subtrees are
+  never candidates (control flow).
+- **Sharing**: identical canonical candidates in one loop share one
+  binding; the same candidate in SIBLING loops is hoisted once before
+  the first (total only, plus a span-interference check over the
+  statements between the loops).
+- **Cost model** (F0902 when it vetoes, never silent): ≥ 3 nodes, or
+  any call, or any memory read (`a[j]`, `soa_len`); 16 bindings per
+  function; 64 nodes per candidate.  Trivial shapes are left to LLVM's
+  GVN/LICM at IR level — the pass targets what the source level can
+  prove and the IR level sees only as attributes after lowering
+  (`@pure` calls, soa descriptor reads under element writes), plus the
+  pass-pipeline interactions below.
+- **Pipeline position**: after fusion (final bodies), BEFORE
+  `runLaneAnalysisPass` — extracted uniform conditions become bare
+  identifiers the unswitcher hoists and canon-identical predicates the
+  merger merges.  On `tests/pos_lane_merge_pure.fsht` the composition
+  is end-to-end visible: `pure_helper(2)` is extracted once for BOTH
+  occurrences, then the two `if (__lh.0)` merge — one call and one
+  compare replace 16 calls and 16 compares.
+- **Scope (v1)**: plain sequential `for (iv in lo..hi)` loops with
+  i64-family ivars (the analysis keys on 64-bit ivars, like the
+  unswitcher); `parfor` bodies are not rewritten (a hoisted binding
+  would cross the worker chunk-function boundary — deferred), while
+  extraction from an enclosing plain loop around a `parfor` rides the
+  ordinary interference analysis and never substitutes inside the
+  parfor subtree, so the capture machinery never sees a new name.
+- Remarks: `F0901` `kind=extract` / `kind=extract-shared`;
+  `F0902` `kind=extract-skip` for the evaluation-count veto;
+  `--proof-log` premise lines per applied transform
+  (L1/L2/L3-with-which-branch/L4).
+
+## Evidence
+
+- `tests/pos_lane_extract.fsht` — two extractions incl. a `@pure` call;
+  IR shows the call and the arithmetic before the loop, loads inside.
+- `tests/pos_lane_extract_shared.fsht` — one binding, `uses=2,loops=2`,
+  loaded by both sibling loops.
+- `tests/neg_lane_extract_zero_trip.fsht` — `1 / d` on a possibly-empty
+  range: vetoed (F0902), prints `0.00`, no trap (the §4.2 value rule).
+- `tests/neg_lane_extract_shortcircuit.fsht` — `flag && (1/d)*2 > 0`
+  with a constant non-empty trip: the short-circuit rule vetoes, prints
+  `32`, no trap.  (This test pins the bug found while writing the
+  pass: the naive "unconditional site + trip ≥ 1" rule would have
+  hoisted the division.)
+- `tests/neg_lane_extract_write.fsht` — a 3-node candidate reading a
+  loop-written operand: invariance vetoes (only L2 can reject it),
+  prints `4972.50`.
+- `tests/run.sh`: five new blocks in the R4 cross-lane section
+  (note-greps + output-vs-`--no-loop-opts` comparisons + hard goldens
+  where the arithmetic is exactly predictable).
+- `scripts/difftest.sh`: new `laneextract` configuration
+  (`-O2 --lane-extract`) compared against `-O0`/`-O2`/`-O3`/phaseD/
+  memstage for every positive test.
+- `tests/bench_extract.fsht` + a `tests/bench.sh` section: uniform
+  work behind a `@pure` call over 4M elements, extraction on vs
+  `--no-loop-opts` baseline (needs a runnable clang; the sandbox that
+  produced this change validated at IR level through
+  `scripts/fecheck.cpp` — the whole positive suite compiles at `-O2
+  --lane-extract` with zero new diagnostics beyond the intended
+  F0901/F0902 notes).
+
+## Known limitations (deliberate)
+
+- `parfor` bodies are not extraction hosts in v1 (chunk-fn capture
+  reasoning deferred); extraction *around* a parfor is covered.
+- Candidates under `match` arms, `while` conditions and `defer`
+  bodies are not discovered (arm = conditional context; the direct-
+  child site set is deliberately conservative).
+- Cross-loop sharing requires provable totality (the shared binding is
+  evaluated before the FIRST loop, which may run when a later sibling
+  is zero-trip); non-total shared shapes fall back to per-loop
+  extraction.
+- The dedup key is `canon(expr) | type` — structurally different
+  expressions that happen to canonicalise alike are treated as one
+  candidate (conservative: they share a binding only when every
+  legality premise holds for both occurrences).

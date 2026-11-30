@@ -744,7 +744,7 @@ genetic runtime tuner remains separately opt-in via `--evo-runtime-tune`.
 
 ## 14. Source-level loop optimisation
 
-At `-O2` and above Penstock runs two semantics-preserving AST transform
+At `-O2` and above Penstock runs a family of semantics-preserving AST transform
 passes after all checks and before IR generation. They optimise the
 shapes a *source-level* compiler can prove and LLVM's generic loop passes
 cannot see through (calls, batch slices, language-level ownership).
@@ -823,8 +823,59 @@ Two patterns waste that throughput:
   reads, they merge — the predicate is computed once and **reused**
   instead of recomputed.
 
-Both transforms are pure AST restructures (statements shared, no new
-bindings); outputs are bit-identical by construction and verified
+- **Recomputed uniform values** (`--lane-extract`, opt-in with an
+  `--no-lane-extract` differential hatch).  A loop-invariant
+  subexpression — one that mentions no induction variable and reads
+  nothing the loop writes — is recomputed by **every lane of every
+  iteration**: `W × N` evaluations of one bit-identical value.  The
+  transform hoists the maximal such subtree into a fresh pre-loop
+  binding computed once, scalar, and substitutes an identifier for every
+  occurrence, so each lane reuses the broadcast value instead of
+  redoing the work.  It is the value-level generalisation of the two
+  branch-level transforms above, and it runs **before** them: extracted
+  uniform conditions become bare identifiers the unswitcher can hoist
+  and canon-identical predicates for the merger.  Legality ladder (all
+  premises in `--proof-log`):
+
+  - **L1 referential transparency** (§4.1): pure builtins under the
+    current FP mode, `@pure` will-return callees; no I/O, allocation,
+    free or unknown call;
+  - **L2 invariance**: no induction-variable mention (this loop's or
+    any nested loop's), nothing the loop writes (scalar name or memory
+    root) is read, unknown memory effects veto memory reads and reads
+    of escaped names — the same analysis the unswitcher uses for
+    conditions, applied to values;
+  - **L3 evaluation count** (§4.2): the subtree must be evaluated
+    *unconditionally* every iteration (a direct-child statement, an
+    `if` **condition**, a nested loop's bounds — never an arm body or
+    the right operand of `&&`/`||`), and either the loop trip is
+    provably ≥ 1 or the subtree is total (non-trapping: no
+    division/shift by an unproven amount, no dereference, no
+    may-not-return call).  A zero-trip loop must not gain an
+    evaluation, and a short-circuit operand must not gain one either;
+  - **L4 lane type**: the result is a scalar number or bool — the
+    vector-lane currency.  Aggregates (by-address ABI) and pairs are
+    left in place.
+
+  Identical canonical candidates inside one loop share a single
+  binding; the same candidate in **sibling loops** is hoisted once
+  before the first when provably total and nothing in between writes
+  what it reads — two passes over one invariant tolerance compute it
+  exactly once.  **Cost model** (veto reported via `F0902`): the
+  subtree has ≥ 3 nodes, or any call, or any memory read
+  (`a[j]`/`soa_len`) — trivial `x + y` shapes are left to LLVM's own
+  GVN/LICM at IR level; 16 bindings per function, 64 nodes per
+  candidate.  Extraction sites are the bodies of plain sequential
+  `for (iv in lo..hi)` loops with an i64-family induction variable;
+  `parfor` bodies are not rewritten in v1 (a hoisted binding would
+  have to cross the worker chunk-function boundary — deliberately
+  deferred), while extraction *around* a `parfor` (from an enclosing
+  plain loop) is covered by the ordinary interference analysis.
+
+The branch-level transforms are pure AST restructures (statements
+shared, no new bindings); extraction additionally mints immutable
+`__lh.*` bindings registered like any compiler-generated temporary.
+Outputs are bit-identical by construction and verified
 against `--no-loop-opts` builds in the test suite. On the
 batch-pipeline benchmark (`tests/bench_fuse.fsht`) fusion alone measures
 **95 ms → 53 ms (~1.8×)** on the 2-vCPU sandbox; the cross-lane hoist is

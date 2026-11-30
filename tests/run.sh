@@ -318,6 +318,66 @@ if $PEN tests/pos_lane_nested.fsht -o "$TMP/ln" 2>"$TMP/ln.err" \
   else bad "nested cross-lane (out='$out' base='$out0')"; fi
 else bad "nested cross-lane transform/note"; sed -n '1,4p' "$TMP/ln.err"; fi
 
+# uniform-work extraction (--lane-extract): invariant subexpressions are
+# recomputed by every lane of every iteration; the pass hoists them into
+# one pre-loop binding computed once (incl. the @pure call LLVM would
+# have to prove through).  Output identical to baseline.
+if $PEN --lane-extract tests/pos_lane_extract.fsht -o "$TMP/le" 2>"$TMP/le.err" \
+   && grep -q "F0901.*extracted uniform computation" "$TMP/le.err"; then
+  out=$($TMP/le 2>/dev/null)
+  $PEN --no-loop-opts tests/pos_lane_extract.fsht -o "$TMP/le0" 2>/dev/null
+  out0=$($TMP/le0 2>/dev/null)
+  if [ "$out" = "$out0" ]; then
+    ok "cross-lane: uniform computation extracted out of the vector loop (F0901, identical output)"
+  else bad "lane extract (out='$out' base='$out0')"; fi
+else bad "lane extract compile/note"; sed -n '1,3p' "$TMP/le.err"; fi
+
+# shared uniform candidate: the same invariant expression in two sibling
+# loops is hoisted ONCE before the first and reused by both.
+if $PEN --lane-extract tests/pos_lane_extract_shared.fsht -o "$TMP/ls" 2>"$TMP/ls.err" \
+   && grep -q "F0901.*extracted a uniform computation shared by 2 sibling loops" "$TMP/ls.err"; then
+  out=$($TMP/ls 2>/dev/null)
+  $PEN --no-loop-opts tests/pos_lane_extract_shared.fsht -o "$TMP/ls0" 2>/dev/null
+  out0=$($TMP/ls0 2>/dev/null)
+  if [ "$out" = "$out0" ]; then
+    ok "cross-lane: shared uniform computation hoisted once for both loops (F0901, identical output)"
+  else bad "lane extract shared (out='$out' base='$out0')"; fi
+else bad "lane extract shared compile/note"; sed -n '1,3p' "$TMP/ls.err"; fi
+
+# zero-trip legality: the range may be empty, so the source never
+# evaluates `1 / d`; an unsound hoist would divide by zero before the
+# loop.  Vetoed with F0902, output 0.00, no trap.
+if $PEN --lane-extract tests/neg_lane_extract_zero_trip.fsht -o "$TMP/lz" 2>"$TMP/lz.err" \
+   && grep -q "F0902.*NOT hoisted out of the vector loop — evaluation-count" "$TMP/lz.err"; then
+  out=$($TMP/lz 2>/dev/null)
+  if [ "$out" = "0.00" ]; then
+    ok "cross-lane extraction zero-trip veto (F0902, no trap, 0.00)"
+  else bad "lane extract zero-trip (out='$out')"; fi
+else bad "lane extract zero-trip compile/note"; sed -n '1,3p' "$TMP/lz.err"; fi
+
+# short-circuit evaluation-count rule: `flag && (1/d)*2 > 0` evaluates
+# its right operand only when flag is true; hoisting the condition
+# (an unconditional site with a constant trip) would evaluate `1 / d`
+# on a path the source never takes.  Vetoed, output 32, no trap.
+if $PEN --lane-extract tests/neg_lane_extract_shortcircuit.fsht -o "$TMP/lsc" 2>"$TMP/lsc.err" \
+   && ! grep -q "F0901.*extracted" "$TMP/lsc.err"; then
+  out=$($TMP/lsc 2>/dev/null)
+  if [ "$out" = "32" ]; then
+    ok "cross-lane extraction short-circuit veto (no trap, 32)"
+  else bad "lane extract short-circuit (out='$out')"; fi
+else bad "lane extract short-circuit compile (note fired or failed)"; sed -n '1,3p' "$TMP/lsc.err"; fi
+
+# invariance: the candidate reads `k`, which the loop writes — the
+# per-iteration value is the UPDATED k, so no hoist may happen.  The
+# 3-node candidate passes the cost gate: only L2 can reject it.
+if $PEN --lane-extract tests/neg_lane_extract_write.fsht -o "$TMP/lw" 2>"$TMP/lw.err" \
+   && ! grep -q "F0901.*extracted" "$TMP/lw.err"; then
+  out=$($TMP/lw 2>/dev/null)
+  if [ "$out" = "4972.50" ]; then
+    ok "cross-lane extraction invariance veto (loop-written operand, 4972.50)"
+  else bad "lane extract write (out='$out')"; fi
+else bad "lane extract write compile (note fired or failed)"; sed -n '1,3p' "$TMP/lw.err"; fi
+
 echo "== Stage A: inlining policy (report §2.2 A) =="
 # default: no blanket noinline on ordinary functions.  IR check: the
 # function attribute group #50 must NOT contain 'noinline'.
