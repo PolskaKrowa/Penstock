@@ -1,0 +1,18 @@
+// --revectorise legality (P3 totality): a pack member that can TRAP
+// cannot cross a barrier.  `a[3]` is a bounds-checked memory read —
+// reordering it past the print could panic BEFORE the print runs
+// where the source panics after it, changing observable output on
+// out-of-range inputs.  Vetoed with F0932, no F0931, output
+// identical to baseline.
+fn main() {
+    let n: i64 = 8;
+    let a: *f64 = malloc(f64, n);
+    for (i in 0..n) {
+        a[i] = (i as f64) * 0.5;
+    }
+    let x0: f64 = a[3] * 2.0 + 1.0;   // pack member 1 (memory read)
+    print("sep");                  // barrier: I/O, unmovable
+    let x1: f64 = a[5] * 2.0 + 1.0;   // member 2 — not total, stays put
+    print_f64(x0 + x1, 2); println();
+    free(a);
+}

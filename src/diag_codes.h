@@ -120,7 +120,9 @@ namespace freshet {
   X(DstkMisuse,       "F0927", "dstk-misuse",         "invalid use of data-stack memory", false) \
   X(SumRed,           "F0928", "sum-reduction",       "float sum reduction regrouped for vectorisation", true) \
   X(Basecase,         "F0929", "basecase",            "recursive base case inlined at call site", true) \
-  X(VecVerdict,       "F0930", "vec-verdict",         "parfor kernel not vectorised (@hpc_strict / --strict-performance make it an error)", false)
+  X(VecVerdict,       "F0930", "vec-verdict",         "parfor kernel not vectorised (@hpc_strict / --strict-performance make it an error)", false) \
+  X(Revec,            "F0931", "revec",               "isomorphic scalar work re-aligned for the SLP vectoriser", true) \
+  X(RevecSkip,       "F0932", "revec-skip",          "scalar work re-alignment skipped", true)
 
 enum class Code {
 #define X(name, id, slug, title, remark) name,

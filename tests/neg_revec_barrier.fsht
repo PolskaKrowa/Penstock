@@ -1,0 +1,11 @@
+// --revectorise legality: a barrier that WRITES what a pack member
+// reads blocks the re-alignment.  `k = k + 0.5` writes `k`, which
+// `x1` reads; moving x1 past it would compute x1 from the NEW value
+// of k.  Vetoed with F0932, no F0931, output identical to baseline.
+fn main() {
+    let mut k: f64 = 1.25;
+    let x0: f64 = k * 2.0 + 1.0;      // pack member 1
+    k = k + 0.5;                       // barrier: writes k (x1 reads it)
+    let x1: f64 = k * 2.0 + 1.0;      // pack member 2 — must stay put
+    print_f64(x0 + x1, 2); println();
+}

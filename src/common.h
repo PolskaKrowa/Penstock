@@ -1016,6 +1016,9 @@ struct Options {
   bool laneExtractOn = false;     // --lane-extract: cross-lane uniform-work
                                    // extraction (the value-level general-
                                    // isation of the unswitch/merge family)
+  bool revectoriseOn = false;     // --revectorise: post-reduction SLP
+                                   // re-alignment (the re-vectorisation
+                                   // feed — see revectorise.cpp)
   bool partialUnrollOn = false;   // --partial-unroll (§6.5)
   bool peelOn = false;            // --peel: loop peeling (§6.5)
   bool interchangeOn = false;     // --interchange (§6.6)
@@ -1255,9 +1258,15 @@ bool runPrecomputeRewriter(const std::string& clang, const std::string& llvmRoot
 //                      into one pre-loop binding computed once and reused
 //                      by every lane; identical candidates in sibling loops
 //                      share one binding (--lane-extract, opt-in)
+//   revectorise.cpp  — post-reduction SLP re-alignment: isomorphic
+//                      independent scalar statements re-ordered past
+//                      barriers the vectoriser cannot move so the
+//                      backend's SLP vectoriser packs them into vector
+//                      ops (--revectorise, opt-in; F0931/F0932)
 int runFuseUnrollPasses(Program* p);
 int runLaneAnalysisPass(Program* p);
 int runLaneExtractPass(Program* p);
+int runRevectorisePass(Program* p);
 
 // mem & vectorisation stage (mem_stage.cpp / vector_plan.cpp), post-sema
 // pre-irgen like the R4 passes, all opt-in:

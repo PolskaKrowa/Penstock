@@ -872,10 +872,72 @@ Two patterns waste that throughput:
   deferred), while extraction *around* a `parfor` (from an enclosing
   plain loop) is covered by the ordinary interference analysis.
 
+- **Scalar residue re-alignment** (`--revectorise`, opt-in with an
+  `--no-revectorise` differential hatch, `F0931`/`F0932`).  Runs
+  *after* the whole loop family and Phase D, before the mem stage, on
+  the final reduced shapes.  Everything the family removed was
+  vector-lane work; what is left includes **scalar statements the
+  loop vectoriser can never touch** — cheap uniform lets below the
+  extractor's cost bar, per-iteration scalar chains, straight-line
+  scalar work around the loops.  A scalar statement is one lane wide:
+  its only route to a vector unit is SLP, and the backend's SLP
+  vectoriser only packs **isomorphic, independent, adjacent**
+  operations — it never searches past a barrier (an effectful
+  statement, a branch, an unprovable dependence).  So two packable
+  `let`s with a `print` between them stay two serialised scalar
+  chains forever.  The pass builds one dependence DAG over the whole
+  statement list in which every non-movable statement is *pinned*
+  (never moves, relative order kept — the spine), and re-orders the
+  movable ones (Kahn, groups anchored to their first member) so
+  isomorphic independent groups coalesce across the barriers:
+
+  ```
+  let x0: f64 = k * 2.0 + 1.0;   \
+  print("sep");                    >  =>  let x0 ...; let x1 ...; print("sep")
+  let x1: f64 = m * 2.0 + 1.0;   /
+  ```
+
+  `--batch-ops` already reorders *within* a maximal run of movable
+  statements, but its window breaks at the first non-movable
+  statement; this pass bridges that gap (it runs first, and
+  `--batch-ops` then no-ops on the aligned groups).  Legality ladder
+  (premises in `--proof-log`; the rewrite is reorder-only — nothing
+  is added, removed or duplicated):
+
+  - **P1 pinned spine** — compound statements and effectful simple
+    statements never move and keep their relative order: control
+    flow, observable effects and their interleaving are untouched;
+  - **P2 movable** — only `let`/assign/expression statements whose
+    value expressions are referentially transparent move at all, and
+    only across statements they provably have no name/root
+    read-write dependence with (index/field distinctness is *not*
+    assumed); unknown memory effects veto;
+  - **P3 crossing** — a statement may pass a pinned barrier only if
+    it is an immutable, total (non-trapping: no division/shift by an
+    unproven amount, no dereference — hence no bounds-check panic),
+    referentially-transparent `let` whose reads are disjoint from the
+    barrier's writes.  A barrier with control flow may change how
+    often the statement *executes* — a total pure let binding an
+    immutable name is unobservable in either direction; anything that
+    can trap or write memory stays on its source side.  `parfor` and
+    `give` barriers are never crossed (v1); `parfor` bodies are not
+    entered;
+  - **P4 isomorphism** — pack members match by shape signature
+    (operand names and field names abstracted, types kept), are
+    pairwise independent, and each carries ≥ 2 operator nodes
+    (trivial shapes are left to LLVM's own SLP cost model); group size
+    is capped by `--target-vector-width`.
+
+  The rewrite is applied only when it strictly increases how many
+  group members sit adjacent (`F0932` reports blocked groups, never
+  silently).  Budgets: 8 lists per function, 64 statements per list,
+  2 notes and 2 vetoes per function.
+
 The branch-level transforms are pure AST restructures (statements
 shared, no new bindings); extraction additionally mints immutable
-`__lh.*` bindings registered like any compiler-generated temporary.
-Outputs are bit-identical by construction and verified
+`__lh.*` bindings registered like any compiler-generated temporary;
+re-alignment reorders sema'd statements in place (no new bindings at
+all).  Outputs are bit-identical by construction and verified
 against `--no-loop-opts` builds in the test suite. On the
 batch-pipeline benchmark (`tests/bench_fuse.fsht`) fusion alone measures
 **95 ms → 53 ms (~1.8×)** on the 2-vCPU sandbox; the cross-lane hoist is

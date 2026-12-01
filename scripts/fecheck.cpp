@@ -39,6 +39,8 @@ static void parseArgs(int argc, char** argv, std::string* input,
     if (a == "--no-licm") { g_opts.licmOn = false; continue; }
     if (a == "--lane-extract") { g_opts.laneExtractOn = true; continue; }
     if (a == "--no-lane-extract") { g_opts.laneExtractOn = false; continue; }
+    if (a == "--revectorise") { g_opts.revectoriseOn = true; continue; }
+    if (a == "--no-revectorise") { g_opts.revectoriseOn = false; continue; }
     if (a == "--partial-unroll") { g_opts.partialUnrollOn = true; continue; }
     if (a == "--peel") { g_opts.peelOn = true; continue; }
     if (a == "--interchange") { g_opts.interchangeOn = true; continue; }
@@ -127,6 +129,7 @@ int main(int argc, char** argv) {
     if (g_opts.laneExtractOn) runLaneExtractPass(prog);
     runLaneAnalysisPass(prog);
     runLoopTransformPasses(prog);
+    if (g_opts.revectoriseOn) runRevectorisePass(prog);
     runMemStagePasses(prog);
     runVectorPlanPass(prog, /*applyBatching=*/true);
     runSmtInterleavePass(prog);

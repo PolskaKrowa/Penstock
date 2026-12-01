@@ -126,6 +126,7 @@ set(FRONTEND_SOURCES
   src/irgen_stmt.cpp
   src/lane_analysis.cpp
   src/lane_extract.cpp
+  src/revectorise.cpp
   src/lexer.cpp
   src/opt_util.cpp
   src/ownership.cpp

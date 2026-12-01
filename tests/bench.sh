@@ -159,3 +159,22 @@ if [ -x "$TMP/be" ] && [ -x "$TMP/be0" ]; then
 else
   echo "skipped (build failed)"
 fi
+
+echo
+echo "== R4 bench: post-reduction SLP re-alignment (--revectorise, best of 3) =="
+$PEN --revectorise tests/bench_revec.fsht -o "$TMP/br" 2>/dev/null
+$PEN --no-loop-opts tests/bench_revec.fsht -o "$TMP/br0" 2>/dev/null
+if [ -x "$TMP/br" ] && [ -x "$TMP/br0" ]; then
+  r1=$("$TMP/br" 2>/dev/null); r0=$("$TMP/br0" 2>/dev/null)
+  if [ "$r1" = "$r0" ]; then echo "checksums agree ($r1)"
+  else echo "CHECKSUM MISMATCH: opt='$r1' baseline='$r0'"; fi
+  best_r=999999; best_r0=999999
+  for i in 1 2 3; do
+    t=$(ms "$TMP/br");  [ "${t:-999999}" -lt "$best_r" ]  && best_r=$t
+    t=$(ms "$TMP/br0"); [ "${t:-999999}" -lt "$best_r0" ] && best_r0=$t
+  done
+  echo "revec on  best  : ${best_r} ms"
+  echo "revec off best  : ${best_r0} ms   (speedup $(python3 -c "print(f'{$best_r0/$best_r:.2f}x')"))"
+else
+  echo "skipped (build failed)"
+fi

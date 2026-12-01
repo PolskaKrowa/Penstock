@@ -132,6 +132,38 @@ static void adoptArrayLiteral(FnSema* fs, Expr* lit, Type* arrTy) {
   }
 }
 
+// fsht-03:03 (spec ch. 07: "An array literal adopts its annotation"): an
+// array literal inside a struct-literal FIELD adopts the field's
+// (instantiated) array type — the same rule the `let` path applies to a
+// directly annotated array literal.  Without this, bare INT literals
+// (default u64) built a [u64; N] against an [i64; N] field and the field
+// check rejected spec-valid programs (`CG<i64, cf(4)> { data: [1, 2,
+// ...] }`, the differential fuzz b_constgen shape).  Applied at the
+// three sites that give a struct literal its contextual (instantiated)
+// type: let bindings, assignments and returns.
+static void adoptStructLiteralArrayFields(FnSema* fs, Expr* slit, Type* t) {
+  if (!fs || !slit || !t) return;
+  if (slit->k != Expr::SLIT || t->k != Type::STRUCT || !t->sdef) return;
+  if (slit->name != t->sdef->name) return;   // not this instantiation (the SLIT typing reports the mismatch)
+  StructDef* sd = t->sdef;
+  if (slit->slitFields.size() != sd->fields.size()) return;   // arity mismatch: SLIT typing reports it
+  for (size_t i = 0; i < sd->fields.size(); ++i) {
+    Field* f = nullptr;
+    for (auto& fd : sd->fields) if (fd.name == slit->slitFields[i]) f = &fd;
+    if (!f || !f->ty || f->ty->k != Type::ARRAY) continue;
+    Expr* v = slit->args[i];
+    if (!v || v->k != Expr::ARRLIT) continue;
+    if (v->args.size() != f->ty->arrLen) {
+      diag(Diag::Error, Code::Type,
+           "array literal has " + std::to_string(v->args.size()) +
+           " element(s) but field " + f->name + " is " + typeToString(f->ty),
+           v->loc);
+      continue;
+    }
+    if (f->ty->arrLen > 0) adoptArrayLiteral(fs, v, f->ty);
+  }
+}
+
 static void declareVarFromInit(FnSema* fs, Stmt* s) {
   Type* t = nullptr;
   if (s->hasAnn) t = s->annTy;
@@ -150,9 +182,12 @@ static void declareVarFromInit(FnSema* fs, Stmt* s) {
     // the bare variant name
     if (t->k == Type::ENUM && s->init)
       tryResolveVariantExpr(fs, s->init, t);
-    // Phase 2a: struct literals adopt the instantiated generic type
-    if (t->k == Type::STRUCT && s->init)
+    // Phase 2a: struct literals adopt the instantiated generic type;
+    // array literals inside their fields adopt the field types (ch. 07)
+    if (t->k == Type::STRUCT && s->init) {
       tryAdoptStructLiteral(s->init, t);
+      adoptStructLiteralArrayFields(fs, s->init, t);
+    }
     // fsht-03:01 (registry 08.01.04): a checked_cast/saturating_cast in
     // the initialiser infers its destination U from the annotation
     // (Option<U> unwraps; a plain numeric annotation IS U)
@@ -426,8 +461,11 @@ static void semaStmt(FnSema* fs, Stmt* s) {
       if (s->lhs->ty && s->lhs->ty->k == Type::ENUM && s->lhs->k == Expr::IDENT)
         tryResolveVariantExpr(fs, s->rhs, s->lhs->ty);
       // Phase 2a: `p = Pair { ... }` adopts the instantiated type
-      if (s->lhs->ty && s->lhs->ty->k == Type::STRUCT)
+      // (and array-literal fields adopt the field types, ch. 07)
+      if (s->lhs->ty && s->lhs->ty->k == Type::STRUCT) {
         tryAdoptStructLiteral(s->rhs, s->lhs->ty);
+        adoptStructLiteralArrayFields(fs, s->rhs, s->lhs->ty);
+      }
       // fsht-03:01: `x = checked_cast(v);` infers U from the lhs type
       trySetCastTarget(fs, s->rhs, s->lhs->ty);
       Type* rt = typeExpr(fs, s->rhs);
@@ -504,8 +542,11 @@ static void semaStmt(FnSema* fs, Stmt* s) {
         if (fs->fn->ret->k == Type::ENUM)
           tryResolveVariantExpr(fs, s->retVal, fs->fn->ret);
         // Phase 2a: struct-literal context for `return Pair { ... };`
-        if (fs->fn->ret->k == Type::STRUCT)
+        // (array-literal fields adopt the field types, ch. 07)
+        if (fs->fn->ret->k == Type::STRUCT) {
           tryAdoptStructLiteral(s->retVal, fs->fn->ret);
+          adoptStructLiteralArrayFields(fs, s->retVal, fs->fn->ret);
+        }
         // fsht-03:01: `return checked_cast(v);` infers U from the fn's
         // return type
         trySetCastTarget(fs, s->retVal, fs->fn->ret);

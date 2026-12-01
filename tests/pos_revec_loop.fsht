@@ -1,0 +1,30 @@
+// --revectorise inside a vector loop: the cross-lane family reduces
+// the loop's per-lane work (here the invariant `k * 2.0 + 1.0` shape
+// stays below the extractor's 3-node cost bar), and the SCALAR
+// residue — two isomorphic per-iteration chains separated by a
+// per-lane branch (pinned: control flow) — is re-aligned past the
+// branch so the backend's SLP vectoriser packs the pair.  The branch
+// keeps its spine position: the accumulator's update order (and
+// therefore the strict-FP result) is bit-identical.
+fn main() {
+    let n: i64 = 64;
+    let a: *f64 = malloc(f64, n);
+    let b: *f64 = malloc(f64, n);
+    for (i in 0..n) {
+        a[i] = (i as f64) * 0.5;
+        b[i] = (i as f64) * 0.25;
+    }
+    let k: f64 = 1.25;
+    let m: f64 = 0.75;
+    let mut s: f64 = 0.0;
+    for (i in 0..n) {
+        let t: f64 = k * 2.0 + (i as f64) * 0.5;   // chain 1 (scalar)
+        s = s + a[i] * t;
+        if (i == 7) { s = s + 0.125; }              // pinned barrier
+        let w: f64 = m * 2.0 + (i as f64) * 0.5;   // chain 2 — crosses it
+        s = s + b[i] * w;
+    }
+    print_f64(s, 2); println();
+    free(a);
+    free(b);
+}

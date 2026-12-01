@@ -628,3 +628,137 @@ for (i in 0..n) { b[i] = a[i] * (1.0 / (n as f64)); }
   expressions that happen to canonicalise alike are treated as one
   candidate (conservative: they share a binding only when every
   legality premise holds for both occurrences).
+
+---
+
+# Post-reduction SLP re-alignment (30 Nov 2026)
+
+Requested follow-up to the extraction pass: an extra pass that runs
+*after* the cross-lane work to see whether the reduced work can be
+re-aligned and re-vectorised — for the case where "there is still a lot
+of scalar work that can be parallelised at the instruction level".
+
+## What landed (`src/revectorise.cpp`, `--revectorise` / `--no-revectorise`)
+
+The whole loop family *reduces* work: unswitching, predicate merging,
+uniform-value extraction, then Phase D reshapes. What remains besides
+the per-lane arithmetic is the **scalar residue** — statements the loop
+vectoriser can never vectorise because they are not loop streams: cheap
+uniform lets below the extractor's 3-node cost bar, per-iteration
+scalar chains, straight-line scalar work around the loops. A scalar
+statement is exactly one lane wide; its only route to a vector unit is
+**SLP** (instruction-level packing), and the backend's SLP vectoriser
+only packs isomorphic, independent, *adjacent* operations — it never
+searches past a barrier. Two packable `let`s with a `print` (or an
+`if`, or an unprovable dependence) between them therefore stay two
+serialised scalar chains forever.
+
+```
+let x0: f64 = k * 2.0 + 1.0;
+print("sep");                      =>  let x0: f64 = ...;
+let x1: f64 = m * 2.0 + 1.0;           let x1: f64 = ...;
+                                       print("sep");
+```
+
+`--batch-ops` reorders *within* a maximal run of movable statements,
+but its window breaks at the first non-movable statement, so it cannot
+bridge a barrier. This pass can: it builds ONE dependence DAG over the
+whole statement list in which every non-movable statement is PINNED
+(never moves; relative order kept — the spine), and re-orders the
+movable statements (Kahn's algorithm, pack groups anchored to their
+first member) so isomorphic independent groups coalesce across the
+barriers. It runs after Phase D (final reduced shapes; unrolling has
+already multiplied the isomorphic statements) and before the mem stage,
+so `--batch-ops` afterwards finds the groups already aligned and
+no-ops instead of duplicating the reorder.
+
+Legality ladder (reorder-only — nothing is added, removed or
+duplicated; premises per transform in `--proof-log`):
+
+- **P1 pinned spine**: compound statements (if/while/for/parfor/match/
+  block/defer/return) and effectful simple statements (print,
+  non-pure calls, wild pointers, `give`, `?` early-return) never move
+  and keep their relative order — control flow, observable effects and
+  their interleaving are untouched by construction.
+- **P2 movable**: only let/assign/expression statements whose value
+  expressions are referentially transparent move at all, and only
+  across statements with no name/root read-write conflict (index and
+  field distinctness is NOT assumed — shared root + write = edge);
+  unknown memory effects veto. Reads are collected by a complete
+  conservative walker (idents + chain roots), because
+  `collectBody`'s readAcc skips TRYQ/SLICE/ARRLIT children — that gap
+  is exactly what would make a reorder unsound, so the pass collects
+  its own read sets.
+- **P3 crossing**: a statement may pass a pinned barrier only if it
+  is an immutable, total (`exprTotalAndPure`: no division/shift by an
+  unproven amount, no dereference — hence no bounds-check panic),
+  referentially-transparent `let` whose reads are disjoint from the
+  barrier's writes. A barrier with control flow may change how often
+  the statement executes — a total pure let binding an immutable name
+  is unobservable in either direction (same inputs, same value, uses
+  stay in place); anything that can trap or write memory stays on its
+  source side, which also preserves trap ordering (bounds-check
+  panics are observable in this language — the same §4.2 discipline
+  the extractor's L3 applies). `parfor` and `give` barriers are never
+  crossed; `parfor` bodies are not entered (v1, same as the
+  extractor).
+- **P4 isomorphism**: pack members match by shape signature (operand
+  names and field names abstracted, types kept — SLP packs
+  same-element-type operations), are pairwise independent, and each
+  carries ≥ 2 operator nodes (trivial shapes are left to LLVM's own
+  SLP cost model); group size capped by `--target-vector-width`.
+
+The rewrite is emitted only when it strictly increases the number of
+same-group members sitting adjacent; blocked groups are reported via
+`F0932` (never silent). Budgets: 8 lists per function, 64 statements
+per list (quadratic dependence build), 2 notes + 2 vetoes per
+function. Remarks: `F0931` `kind=realign` / `F0932`
+`kind=realign-skip`; `--proof-log` premise lines per applied
+transform.
+
+## Evidence
+
+- `tests/pos_revec.fsht` — three isomorphic chains across two prints:
+  F0931 `ops=3,widths=3,crossed=3`; output identical to baseline.
+- `tests/pos_revec_loop.fsht` — the loop-body residue: two isomorphic
+  per-iteration chains across a per-lane branch; the accumulator's
+  update order (hence the strict-FP result) is unchanged — verified in
+  the emitted IR, where the sequence of `%s.addr` loads/stores is
+  identical.
+- `tests/neg_revec_barrier.fsht` — a barrier writes what a member
+  reads: F0932, no reorder.
+- `tests/neg_revec_trap.fsht` — a member with a bounds-checked memory
+  read cannot cross the print (P3 totality): F0932, no reorder.
+- `tests/run.sh`: four new blocks in the R4 cross-lane section
+  (note-greps + output-vs-`--no-loop-opts` comparisons).
+- `scripts/difftest.sh`: new `revec` configuration
+  (`-O2 --revectorise`) compared against every other configuration.
+- `scripts/revec-verify.sh` — sandbox verification used while
+  developing (no LLVM toolchain available there): every positive test
+  compiles at `-O2 --revectorise`, and the emitted IR is either
+  byte-identical to the `-O2` baseline (pass did not fire) or a PURE
+  REORDER (identical instruction multiset after normalising SSA
+  temporary numbering). Result: 124 ok, 0 failed — 118 baseline tests
+  byte-identical (no regressions), the new tests reorders.
+- `tests/bench_revec.fsht` + a `tests/bench.sh` section: three
+  isomorphic scalar chains across two per-lane branches over 4M
+  iterations, re-aligned into one 3-wide pack with the branches after
+  it (one branch block instead of three interleaved ones), on vs
+  `--no-loop-opts` baseline (needs a runnable clang).
+
+## Known limitations (deliberate)
+
+- `parfor` bodies are not re-alignment hosts in v1 (chunk-fn capture
+  reasoning, same as the extractor); re-alignment *around* a parfor is
+  covered by treating it as a never-crossed barrier.
+- Dependence testing is name/root-level only — `a[i]` vs `a[j]` on the
+  same root conflict even when provably distinct (conservative; the
+  affine proof exists in vector_plan and can be wired in later).
+- A movable statement that is not a total immutable `let` (assigns,
+  memory reads) may reorder among other movables but never crosses a
+  barrier — deliberate conservatism (the same trade `--batch-ops`
+  accepts for trap ordering among movables, plus a hard gate for
+  barrier crossing).
+- Only statements inside one list participate; packable statements in
+  sibling branches of the same `if` are in different control contexts
+  and never merge.

@@ -1,0 +1,19 @@
+// --revectorise: post-reduction SLP re-alignment.  Three isomorphic
+// scalar chains are separated by observable statements (prints) the
+// vectoriser cannot move; --revectorise bridges the barriers (the
+// members are immutable, total, referentially-transparent lets whose
+// reads are disjoint from the barriers' writes) so they sit adjacent
+// as one 3-wide pack and the backend's SLP vectoriser re-vectorises
+// them into vector instructions instead of three serialised scalar
+// chains (F0931).  Output identical to the baseline.
+fn main() {
+    let k: f64 = 1.25;
+    let m: f64 = 0.75;
+    let u: f64 = 3.5;
+    let x0: f64 = k * 2.0 + 1.0;      // pack member 1
+    print("a");                    // barrier: I/O, unmovable
+    let x1: f64 = m * 2.0 + 1.0;      // pack member 2 (crosses the print)
+    print("b");                    // barrier: I/O, unmovable
+    let x2: f64 = u * 2.0 + 1.0;      // pack member 3 (crosses the print)
+    print_f64(x0 + x1 + x2, 2); println();
+}

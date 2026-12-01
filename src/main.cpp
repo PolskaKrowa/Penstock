@@ -81,6 +81,12 @@ static const char* USAGE =
     "                    out of vector loops into one binding computed once\n"
     "                    and reused by every lane; identical candidates in\n"
     "                    sibling loops share one binding (F0901/F0902)\n"
+    "  --revectorise     post-reduction SLP re-alignment: after the cross-lane\n"
+    "                    family and Phase D have reduced the work, re-order\n"
+    "                    isomorphic independent scalar statements past\n"
+    "                    barriers the vectoriser cannot move so the backend's\n"
+    "                    SLP pass re-vectorises them as one pack\n"
+    "                    (F0931/F0932)\n"
     "  --partial-unroll   constant-trip unroll by 2/4/8 + exact remainder\n"
     "  --peel             peel first iteration, resolve its guard statically\n"
     "  --interchange      swap perfect rectangular nests (stride-driven)\n"
@@ -1343,6 +1349,8 @@ int main(int argc, char** argv) {
     if (a == "--no-licm")            { g_opts.licmOn = false; continue; }
     if (a == "--lane-extract")       { g_opts.laneExtractOn = true; continue; }
     if (a == "--no-lane-extract")    { g_opts.laneExtractOn = false; continue; }
+    if (a == "--revectorise")        { g_opts.revectoriseOn = true; continue; }
+    if (a == "--no-revectorise")     { g_opts.revectoriseOn = false; continue; }
     if (a == "--partial-unroll")     { g_opts.partialUnrollOn = true; continue; }
     if (a == "--no-partial-unroll")  { g_opts.partialUnrollOn = false; continue; }
     if (a == "--peel")               { g_opts.peelOn = true; continue; }
@@ -1951,6 +1959,14 @@ int main(int argc, char** argv) {
     if (g_opts.laneExtractOn) nLane += runLaneExtractPass(prog);
     nLane += runLaneAnalysisPass(prog);
     nXform = runLoopTransformPasses(prog);
+    // ---- post-reduction SLP re-alignment (the re-vectorisation
+    // feed): AFTER the whole loop family + Phase D have reduced and
+    // reshaped the work (it re-orders the scalar residue on the
+    // final shapes), BEFORE the mem stage — batch-ops then finds the
+    // aligned groups already adjacent inside its movable windows
+    // and no-ops instead of duplicating the reorder.  See
+    // revectorise.cpp for the legality ladder.
+    int nRevec = g_opts.revectoriseOn ? runRevectorisePass(prog) : 0;
     // ---- mem & vectorisation stage (4.6): post-Phase-D, pre-advisor.
     // mem-reuse first (its fused free/alloc introduces movs), then
     // mov-minimise (forwards them + the source's own copies), then the
@@ -1975,6 +1991,10 @@ int main(int argc, char** argv) {
               nXform.interchange, nXform.tile, nXform.distribute,
               nXform.unrollJam,
               nAdvise > 0 ? ", +parfor advice" : "");
+    }
+    if (nRevec > 0) {
+      fprintf(stderr, "penstock: revectorise: %d list(s) re-aligned for "
+                      "the SLP vectoriser\n", nRevec);
     }
     if (nMemStage.total() > 0 || nBatched > 0) {
       int nVecNotes = 0;

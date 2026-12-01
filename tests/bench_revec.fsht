@@ -1,0 +1,26 @@
+// --revectorise bench: scalar residue in a wide vector loop.  Three
+// isomorphic per-iteration scalar chains are separated by per-lane
+// branches the vectoriser cannot move (SLP never searches past a
+// branch); with --revectorise the chains are re-aligned past the
+// branches so they sit adjacent as one 3-wide pack and the backend's
+// SLP vectoriser packs them into vector ops; the branches follow the
+// pack (spine order kept), so the loop body also keeps one branch
+// block instead of three interleaved ones.
+fn main() {
+    let n: i64 = 4194304;
+    let k: f64 = 0.75;
+    let m: f64 = 1.25;
+    let u: f64 = 2.5;
+    let st: f64 = 0.001953125;        // 1/512
+    let mut s: f64 = 0.0;
+    for (i in 0..n) {
+        let fi: f64 = (i as f64) * st;
+        let x0: f64 = k * 2.0 + fi;    // pack member 1
+        if (i == 0) { s = s + 0.5; }   // barrier (per-lane branch)
+        let x1: f64 = m * 2.0 + fi;    // pack member 2 — crosses it
+        if (i == 1) { s = s + 0.25; }  // barrier
+        let x2: f64 = u * 2.0 + fi;    // pack member 3 — crosses it
+        s = s + x0 * x1 + x2 * st;
+    }
+    print_f64(s, 2); println();
+}

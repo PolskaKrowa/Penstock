@@ -378,6 +378,62 @@ if $PEN --lane-extract tests/neg_lane_extract_write.fsht -o "$TMP/lw" 2>"$TMP/lw
   else bad "lane extract write (out='$out')"; fi
 else bad "lane extract write compile (note fired or failed)"; sed -n '1,3p' "$TMP/lw.err"; fi
 
+# post-reduction SLP re-alignment (--revectorise): three isomorphic
+# scalar chains separated by prints (barriers the vectoriser cannot
+# move) are re-aligned into one adjacent 3-wide pack for the backend's
+# SLP vectoriser (F0931).  Output identical to baseline.
+if $PEN --revectorise tests/pos_revec.fsht -o "$TMP/rr" 2>"$TMP/rr.err" \
+   && grep -q "F0931.*re-aligned 3 isomorphic" "$TMP/rr.err"; then
+  out=$($TMP/rr 2>/dev/null)
+  $PEN --no-loop-opts tests/pos_revec.fsht -o "$TMP/rr0" 2>/dev/null
+  out0=$($TMP/rr0 2>/dev/null)
+  if [ "$out" = "$out0" ]; then
+    ok "re-vectorise: isomorphic scalar work re-aligned past barriers (F0931, identical output)"
+  else bad "revec straight-line (out='$out' base='$out0')"; fi
+else bad "revec straight-line compile/note"; sed -n '1,3p' "$TMP/rr.err"; fi
+
+# loop-body residue: after the cross-lane family reduces the loop,
+# two isomorphic per-iteration chains separated by a per-lane branch
+# (pinned: control flow) are re-aligned; the accumulator's update
+# order — and therefore the strict-FP result — is unchanged.
+if $PEN --revectorise tests/pos_revec_loop.fsht -o "$TMP/rl" 2>"$TMP/rl.err" \
+   && grep -q "F0931.*re-aligned 2 isomorphic" "$TMP/rl.err"; then
+  out=$($TMP/rl 2>/dev/null)
+  $PEN --no-loop-opts tests/pos_revec_loop.fsht -o "$TMP/rl0" 2>/dev/null
+  out0=$($TMP/rl0 2>/dev/null)
+  if [ "$out" = "$out0" ]; then
+    ok "re-vectorise: loop scalar residue re-aligned past a branch (F0931, strict-FP order kept)"
+  else bad "revec loop (out='$out' base='$out0')"; fi
+else bad "revec loop compile/note"; sed -n '1,3p' "$TMP/rl.err"; fi
+
+# legality (P2): the barrier writes `k`, which the second member reads
+# — moving it past the barrier would compute a different value.
+# Vetoed (F0932), no re-align, output identical.
+if $PEN --revectorise tests/neg_revec_barrier.fsht -o "$TMP/rb" 2>"$TMP/rb.err" \
+   && grep -q "F0932.*NOT re-aligned" "$TMP/rb.err" \
+   && ! grep -q "F0931.*re-aligned" "$TMP/rb.err"; then
+  out=$($TMP/rb 2>/dev/null)
+  $PEN --no-loop-opts tests/neg_revec_barrier.fsht -o "$TMP/rb0" 2>/dev/null
+  out0=$($TMP/rb0 2>/dev/null)
+  if [ "$out" = "$out0" ]; then
+    ok "re-vectorise dependence veto (F0932, barrier writes what the member reads)"
+  else bad "revec barrier (out='$out' base='$out0')"; fi
+else bad "revec barrier compile/note"; sed -n '1,3p' "$TMP/rb.err"; fi
+
+# legality (P3 totality): `a[3]` is a bounds-checked memory read —
+# reordering it past the print could panic before the print runs on
+# out-of-range inputs.  Vetoed (F0932), no re-align, output identical.
+if $PEN --revectorise tests/neg_revec_trap.fsht -o "$TMP/rt" 2>"$TMP/rt.err" \
+   && grep -q "F0932.*NOT re-aligned" "$TMP/rt.err" \
+   && ! grep -q "F0931.*re-aligned" "$TMP/rt.err"; then
+  out=$($TMP/rt 2>/dev/null)
+  $PEN --no-loop-opts tests/neg_revec_trap.fsht -o "$TMP/rt0" 2>/dev/null
+  out0=$($TMP/rt0 2>/dev/null)
+  if [ "$out" = "$out0" ]; then
+    ok "re-vectorise totality veto (F0932, trapping member stays on its source side)"
+  else bad "revec trap (out='$out' base='$out0')"; fi
+else bad "revec trap compile/note"; sed -n '1,3p' "$TMP/rt.err"; fi
+
 echo "== Stage A: inlining policy (report §2.2 A) =="
 # default: no blanket noinline on ordinary functions.  IR check: the
 # function attribute group #50 must NOT contain 'noinline'.
