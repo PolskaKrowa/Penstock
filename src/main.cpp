@@ -73,6 +73,11 @@ static const char* USAGE =
     "  --soa=<mode>       AoS->SoA: warn (default) | auto (transform hot arrays)\n"
     "                    | aosoa (advisory: frequency-weighted layout report)\n"
     "  --no-loop-opts     disable loop fusion/unrolling/cross-lane passes\n"
+    "  --aggressive       enable all proof-gated source-level optimisation\n"
+    "                    passes: SoA auto, LICM, loop shaping, cross-lane/SLP,\n"
+    "                    memory reuse, move elimination, BCE, reduction shaping\n"
+    "                    and independent-parfor SMT pairing. Strict FP and\n"
+    "                    safety checks remain enabled; later --no-* flags win.\n"
     "\n"
     "  Optimisation-audit pass flags (opt-in; --no-* = differential hatch):\n"
     "  --licm             hoist invariant pure lets out of range loops\n"
@@ -1343,6 +1348,35 @@ int main(int argc, char** argv) {
       continue;
     }
     if (a == "--no-loop-opts") { g_opts.noLoopOpts = true; continue; }
+    // One deliberately conservative umbrella profile.  Every source-level
+    // transform below retains its own legality/profitability checks; this
+    // option only opts the build into considering those transforms.  It
+    // does NOT enable fast-math, disable bounds checks, force-vectorise
+    // unprofitable loops, or opt into the experimental runtime tuner.
+    // As with the individual options, parsing is left-to-right, so a later
+    // --no-* flag remains an effective per-pass differential hatch.
+    if (a == "--aggressive") {
+      g_opts.noLoopOpts = false;
+      g_opts.soaAuto = true;
+      g_opts.licmOn = true;
+      g_opts.laneExtractOn = true;
+      g_opts.revectoriseOn = true;
+      g_opts.partialUnrollOn = true;
+      g_opts.peelOn = true;
+      g_opts.interchangeOn = true;
+      g_opts.tileOn = true;
+      g_opts.distributeOn = true;
+      g_opts.unrollJamOn = true;
+      g_opts.memReuseOn = true;
+      g_opts.movMinOn = true;
+      g_opts.batchOpsOn = true;
+      g_opts.vectorPlanOn = true;
+      g_opts.smtInterleaveOn = true;
+      g_opts.sumRedOn = true;
+      g_opts.basecaseOn = true;
+      g_opts.bceOn = true;
+      continue;
+    }
     // ---- optimisation-audit integration: Phase C/D pass flags (opt-in,
     // each with a --no-* escape hatch for differential testing §10.2)
     if (a == "--licm")               { g_opts.licmOn = true; continue; }
